@@ -182,7 +182,85 @@ def build_markdown(articles: list[dict], today: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+SITE_URL = (f"https://{REPO.split('/')[0].lower()}.github.io/{REPO.split('/')[1]}"
+            if "/" in REPO else "")
+
+CSS = """
+:root{color-scheme:light dark;--bg:#f7f7f5;--card:#fff;--text:#1d1d1f;--muted:#6b6b70;--accent:#0a7d5a;--line:#e4e4e0}
+@media (prefers-color-scheme:dark){:root{--bg:#141415;--card:#1e1e20;--text:#ececec;--muted:#9a9aa0;--accent:#3ccf9a;--line:#2c2c30}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);
+font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:720px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.5rem;margin:.2em 0}h2{font-size:1.1rem;margin:28px 0 10px;color:var(--muted);
+text-transform:uppercase;letter-spacing:.04em}
+.meta{color:var(--muted);font-size:.9rem;margin-bottom:6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:10px 0}
+.card a.t{color:var(--text);text-decoration:none;font-weight:600;display:block}
+.card a.t:hover{color:var(--accent)}.j{color:var(--muted);font-size:.85rem;margin:2px 0 8px}
+.de{margin:0 0 8px}.fz{font-size:.92rem;color:var(--muted);border-left:3px solid var(--accent);
+padding-left:10px;margin:0}
+nav a,.list a{color:var(--accent)}.list a{display:block;padding:10px 0;border-bottom:1px solid var(--line);
+text-decoration:none}
+"""
+
+
+def esc(s: str) -> str:
+    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def page(title: str, body: str) -> str:
+    return (f'<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{esc(title)}</title><style>{CSS}</style></head>'
+            f'<body><main>{body}</main></body></html>')
+
+
+def build_week_html(articles: list[dict], day: str) -> str:
+    body = [f'<nav><a href="index.html">← Alle Wochen</a></nav>',
+            f"<h1>Physio-Studien</h1><div class='meta'>Woche bis {datetime.strptime(day, '%Y-%m-%d'):%d.%m.%Y} · "
+            f"{len(articles)} neue Studien</div>"]
+    if not any(a.get("summary_de") for a in articles):
+        body.append("<div class='meta'>Kurz-Fazit = Schlussfolgerung der Autoren (Englisch).</div>")
+    else:
+        body.append("<div class='meta'>Deutsche Zusammenfassungen per KI – bei Wichtigem das Original lesen.</div>")
+    for kind, heading in SECTIONS:
+        group = [a for a in articles if a["kind"] == kind]
+        if not group:
+            continue
+        body.append(f"<h2>{esc(heading)} ({len(group)})</h2>")
+        for a in group:
+            html = (f"<div class='card'><a class='t' href='https://pubmed.ncbi.nlm.nih.gov/{a['pmid']}/'>"
+                    f"{esc(a['title'])}</a><div class='j'>{esc(a['journal'])}</div>")
+            if a.get("summary_de"):
+                html += f"<p class='de'>{esc(a['summary_de'])}</p>"
+            if a["conclusion"]:
+                html += f"<p class='fz'>{esc(a['conclusion'])}</p>"
+            body.append(html + "</div>")
+    return page(f"Physio-Studien {day}", "\n".join(body))
+
+
+def build_site():
+    """Baut aus allen gespeicherten Wochen (digests/*.json) die Website in site/."""
+    site = ROOT / "site"
+    site.mkdir(exist_ok=True)
+    weeks = sorted(DIGEST_DIR.glob("*.json"), reverse=True) if DIGEST_DIR.exists() else []
+    links = []
+    for f in weeks:
+        day = f.stem
+        arts = json.loads(f.read_text(encoding="utf-8"))
+        (site / f"{day}.html").write_text(build_week_html(arts, day), encoding="utf-8")
+        d = datetime.strptime(day, "%Y-%m-%d").strftime("%d.%m.%Y")
+        links.append(f"<a href='{day}.html'>Woche bis {d} · {len(arts)} Studien</a>")
+    body = ("<h1>Physio-Studien</h1><div class='meta'>Wöchentlicher Überblick neuer Studien "
+            "aus Physio-Fachzeitschriften (PubMed)</div><div class='list'>"
+            + ("".join(links) or "<p>Noch keine Ausgabe.</p>") + "</div>")
+    (site / "index.html").write_text(page("Physio-Studien", body), encoding="utf-8")
+
+
 def main():
+    if "--site-only" in sys.argv:
+        build_site()
+        return
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {"seen": []}
     seen = set(state["seen"])
 
@@ -203,12 +281,17 @@ def main():
         DIGEST_DIR.mkdir(exist_ok=True)
         path = DIGEST_DIR / f"{today}.md"
         path.write_text(build_markdown(articles, today), encoding="utf-8")
+        (DIGEST_DIR / f"{today}.json").write_text(
+            json.dumps([{k: a.get(k) for k in ("pmid", "title", "journal", "conclusion",
+                                               "kind", "summary_de")} for a in articles],
+                       ensure_ascii=False, indent=1), encoding="utf-8")
         (ROOT / "LATEST.md").write_text(
             f"Neueste Ausgabe: [digests/{today}.md](digests/{today}.md)\n", encoding="utf-8")
+        build_site()
 
         n_rev = sum(a["kind"] == "review" for a in articles)
         n_rct = sum(a["kind"] == "rct" for a in articles)
-        url = f"https://github.com/{REPO}/blob/main/digests/{today}.md" if REPO else None
+        url = f"{SITE_URL}/{today}.html" if SITE_URL else None
         notify(f"Physio-Studien: {len(articles)} neue",
                f"{n_rev} Reviews/Meta-Analysen, {n_rct} RCTs, "
                f"{len(articles) - n_rev - n_rct} weitere. Tippen zum Lesen.",
