@@ -1,1 +1,1 @@
-Neueste Ausgabe: [digests/2026-12-07.md](digests/2026-12-07.md)
+Neueste Ausgabe: [digests/2026-12-14.md](digests/2026-12-14.md)
